@@ -19,13 +19,20 @@ Tensors in ref.safetensors:
 
 Run with the venv that has transformers==5.26.0 and neither fla nor causal_conv1d installed, so the
 gated delta rule and the causal conv run their torch implementations.
+
+Hub kernels are switched off (USE_HUB_KERNELS=NO) before transformers is imported. Without this, on a
+GPU transformers downloads third-party kernels from the Hub (for example Atlas-Inference/gdn for the
+whole GatedDeltaNet layer) and the reference would no longer be the torch implementation.
 """
+
+import os
+
+os.environ["USE_HUB_KERNELS"] = "NO"
 
 import argparse
 import hashlib
 import importlib.util
 import json
-import os
 import time
 
 import torch
@@ -79,6 +86,7 @@ def main():
     ap.add_argument("--max-new-tokens", type=int, default=64)
     ap.add_argument("--cases", nargs="*", help="subset of case names")
     ap.add_argument("--threads", type=int, default=0)
+    ap.add_argument("--device", default="cpu", help="cpu, or cuda for a ROCm/CUDA build of torch")
     args = ap.parse_args()
 
     for pkg in ("fla", "causal_conv1d"):
@@ -90,7 +98,7 @@ def main():
     dtype = getattr(torch, args.dtype)
     processor = AutoProcessor.from_pretrained(args.model)
     t0 = time.time()
-    model = AutoModelForImageTextToText.from_pretrained(args.model, dtype=dtype, device_map="cpu")
+    model = AutoModelForImageTextToText.from_pretrained(args.model, dtype=dtype, device_map=args.device)
     model.eval()
     print(f"loaded {args.model} as {args.dtype} in {time.time() - t0:.0f}s", flush=True)
 
@@ -112,6 +120,7 @@ def main():
         case_dir = os.path.join(args.out, case["name"])
         os.makedirs(case_dir, exist_ok=True)
         text, inputs = build_inputs(processor, case, args.vai_root)
+        inputs = inputs.to(args.device)
         prompt_len = inputs["input_ids"].shape[1]
         print(f"[{case['name']}] prompt tokens: {prompt_len}", flush=True)
 
@@ -137,7 +146,7 @@ def main():
             tf_inputs["input_ids"] = full_ids.unsqueeze(0)
             tf_inputs["attention_mask"] = torch.ones_like(tf_inputs["input_ids"])
             if "mm_token_type_ids" in tf_inputs:
-                pad = torch.zeros(1, len(generated), dtype=tf_inputs["mm_token_type_ids"].dtype)
+                pad = torch.zeros(1, len(generated), dtype=tf_inputs["mm_token_type_ids"].dtype, device=args.device)
                 tf_inputs["mm_token_type_ids"] = torch.cat([tf_inputs["mm_token_type_ids"], pad], dim=1)
             captured.clear()
             t0 = time.time()
@@ -158,7 +167,7 @@ def main():
             else:
                 # Text only: the model leaves position_ids to the text model, which uses 0..T-1 on all three axes.
                 pos_source = "arange"
-                tensors["position_ids"] = torch.arange(len(full_ids)).expand(3, -1).contiguous()
+                tensors["position_ids"] = torch.arange(len(full_ids), device=full_ids.device).expand(3, -1).contiguous()
             if "pixel_values" in inputs:
                 tensors["pixel_values"] = inputs["pixel_values"].float().contiguous()
                 tensors["image_grid_thw"] = inputs["image_grid_thw"].long().contiguous()
@@ -167,6 +176,7 @@ def main():
                 )
                 tensors["image_embeds"] = torch.cat(img.pooler_output, dim=0).float().contiguous()
 
+        tensors = {k: v.cpu().contiguous() for k, v in tensors.items()}
         save_file(tensors, os.path.join(case_dir, "ref.safetensors"))
 
         meta = {
@@ -183,7 +193,9 @@ def main():
             "image_sha256": sha256(os.path.join(args.vai_root, case["image"])) if "image" in case else None,
             "model": args.model,
             "dtype": args.dtype,
+            "device": torch.cuda.get_device_name(0) if args.device != "cpu" else "cpu",
             "torch": torch.__version__,
+            "use_hub_kernels": os.environ["USE_HUB_KERNELS"],
             "transformers": transformers.__version__,
             "generate_seconds": round(gen_time, 1),
             "shapes": {k: list(v.shape) for k, v in tensors.items()},
