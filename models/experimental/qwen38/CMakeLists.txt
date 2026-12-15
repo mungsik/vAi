@@ -22,3 +22,8 @@ add_executable(test-attention-qwen38
 add_executable(test-tokenizer-qwen38
     tools/test-tokenizer.cpp
 )
+
+# test-block-qwen38 — groups/decoder.h's attention block and the final norm against tools/make_block_case.py
+add_executable(test-block-qwen38
+    tools/test-block.cpp
+)
