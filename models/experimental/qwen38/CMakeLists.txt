@@ -12,3 +12,8 @@ add_executable(${PROJECT_NAME}
 add_executable(test-rope-qwen38
     tools/test-rope.cpp
 )
+
+# test-attention-qwen38 — groups/attention.h on the tiny checkpoint against tools/dump_attention.py
+add_executable(test-attention-qwen38
+    tools/test-attention.cpp
+)
