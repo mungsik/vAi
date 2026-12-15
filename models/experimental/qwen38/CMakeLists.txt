@@ -17,3 +17,8 @@ add_executable(test-rope-qwen38
 add_executable(test-attention-qwen38
     tools/test-attention.cpp
 )
+
+# test-tokenizer-qwen38 — processing.h and the tokenizer against tools/make_tokenizer_cases.py
+add_executable(test-tokenizer-qwen38
+    tools/test-tokenizer.cpp
+)
