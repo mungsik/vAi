@@ -10,6 +10,11 @@ namespace vai {
 // rope.comp splits the pairs between row and column itself. Rope and CacheManager build theirs here.
 inline std::vector<float> ropeFrequencies(const RopeConfig& cfg, uint32_t headDim)
 {
+    if (cfg.rotaryDim != 0)
+    {
+        VAI_ASSERT(cfg.rotaryDim <= headDim);
+        headDim = cfg.rotaryDim;   // the frequencies span the rotated dims alone
+    }
     const auto& section = cfg.mropeSection;
     const uint32_t halfDh = headDim / 2;
     VAI_ASSERT(headDim >= 2 && headDim % 2 == 0);
@@ -54,9 +59,14 @@ namespace vai::node {
 
 /*=============================================================================
   Rope - rotary position embedding (half-split rotation)
-  Input:  in0 [..., H, Tq, Dh]   (Q or K, Dh even)
-  Params: freqs [Dh/2]   per-pair angular frequency, built by the constructor
-  Output: out0 [..., H, Tq, Dh]
+  Input:  in0 [..., H, Tq, Dh]   (Q or K, Dh even); tokenMajor: [..., Tq, H, Dh],
+          the projection's own layout
+  Params: freqs [R/2]   per-pair angular frequency, built by the constructor;
+          R = cfg.rotaryDim, or Dh when it is 0
+  Output: out0 in in0's shape and layout
+
+  A nonzero cfg.rotaryDim turns only the leading rotaryDim dims of each head,
+  half-split among themselves, and passes the rest through (partial RoPE).
 
   The rotation depends on the token position alone, so anything ahead of the head
   axis is one more sweep and folds into the head count.
@@ -94,6 +104,7 @@ public:
     struct Config {
         RopeConfig cfg;         // frequencies; describe the whole model
         uint32_t headDim;       // Dh, must be even
+        bool tokenMajor = false;   // in0 / out0 [..., Tq, H, Dh] instead of [..., H, Tq, Dh]
     } config_;
 
     Rope(Config config);
@@ -116,8 +127,10 @@ inline Rope::Rope(Config config)
     addSlot("in0", NodeSlot::Input);
     addSlot("freqs", NodeSlot::Persistent);
 
+    const uint32_t rotaryDim = config_.cfg.rotaryDim ? config_.cfg.rotaryDim : config_.headDim;
+    VAI_ASSERT(rotaryDim % 2 == 0 && rotaryDim <= config_.headDim);
     (*this)["freqs"] =
-        Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(config_.cfg, config_.headDim));
+        Tensor({ rotaryDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(config_.cfg, config_.headDim));
 }
 
 inline void Rope::setGridWidth(uint32_t width)
@@ -147,7 +160,9 @@ inline void Rope::prepare()
             eva::constant_id<SPEC_ID_ROPE_POS_TYPE>((uint32_t) config_.cfg.posType),
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),
-            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(config_.cfg.tileSize)
+            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(config_.cfg.tileSize),
+            eva::constant_id<1>(uint32_t(config_.tokenMajor)),        // tokenMajor
+            eva::constant_id<2>(config_.cfg.rotaryDim / 2)            // rotHalf; 0 = Dh / 2
         });
         // clang-format on
         if (!descSet)
@@ -157,7 +172,9 @@ inline void Rope::prepare()
     VAI_ASSERT(inTen.shape().size() >= 3);
     VAI_ASSERT(inTen.shape().back() == config_.headDim);
 
-    const uint32_t Tq = inTen.shape()[inTen.shape().size() - 2];
+    const uint32_t Tq = inTen.shape()[inTen.shape().size() - (config_.tokenMajor ? 3 : 2)];
+    if (config_.tokenMajor)
+        VAI_ASSERT(inTen.shape().size() >= 3);
     if (config_.cfg.posType == RopePosType::MRoPE)
         VAI_ASSERT(positions && positions.size() >= uint64_t(Tq) * 3 * sizeof(uint32_t));
     if (config_.cfg.posType == RopePosType::Grid2D)
@@ -188,13 +205,22 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
     });
 
     const auto& shape = (*this)["in0"].shape();
-    uint32_t H = outerSize(shape, 2);
+    const size_t r = shape.size();
 
     struct {
         uint32_t H, Tq, Dh, gridW;
         int32_t posOffset;
         uint32_t seqHeads, iStride;   // token-major only
-    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, 0, H, 0 };
+    } constants = { outerSize(shape, 2), shape[r - 2], shape.back(), gridWidth_, 0, 0, 0 };
+    if (config_.tokenMajor)
+    {
+        // [..., Tq, Hs, Dh]: the sequences' heads all, each sequence Hs of them, rows Hs * Dh apart.
+        const uint32_t Hs = shape[r - 2];
+        constants.H = outerSize(shape, 3) * Hs;
+        constants.Tq = shape[r - 3];
+        constants.seqHeads = Hs;
+        constants.iStride = Hs * shape.back();
+    }
 
     cmdBuff
         .bindPipeline(pipe)

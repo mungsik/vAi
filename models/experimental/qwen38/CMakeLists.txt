@@ -7,3 +7,8 @@ project(check-weights-qwen38)
 add_executable(${PROJECT_NAME}
     tools/check-weights.cpp
 )
+
+# test-rope-qwen38 — the Rope node's partial RoPE (rotaryDim) against transformers' formula on the CPU
+add_executable(test-rope-qwen38
+    tools/test-rope.cpp
+)

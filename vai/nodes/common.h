@@ -65,6 +65,8 @@ struct RopeConfig
     float highFreqFactor = 4.0f;   // Llama3
     std::array<uint32_t, 3> mropeSection = {};   // MRoPE: pairs on (t, h, w), interleaved
     uint32_t tileSize = 1;                       // Grid2D: tokens come in tileSize x tileSize tiles; 1 = raster
+    uint32_t rotaryDim = 0;   // partial RoPE: only the leading rotaryDim dims of a head turn, the rest pass
+                              // through (Qwen3.5: a quarter); 0 = the whole head. The Rope node alone runs it
 };
 
 

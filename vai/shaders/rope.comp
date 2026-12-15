@@ -24,7 +24,12 @@
    Only ROPE_SEQUENTIAL reads posBase and only ROPE_MROPE positions; the
    binding a type does not read stays null.
 
- Dispatch (host): dispatch2(Dh / 2, Tq, H) -- one thread per rotated pair.
+ - rotHalf (partial RoPE): only the leading 2 * rotHalf dims turn, pair d being
+   (x[d], x[d + rotHalf]) as HuggingFace rotates x[..., :rotaryDim]; the rest
+   pass through unchanged. 0 = Dh / 2, the whole head.
+
+ Dispatch (host): dispatch2(Dh / 2, Tq, H) -- one thread per pair of dims: a
+ rotated pair, or past rotHalf two of the dims that pass through.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -37,6 +42,7 @@ layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
 layout(constant_id = 0) const uint hasPosBase = 1u;        // ROPE_SEQUENTIAL: 0 = posOffset alone, binding 2 null
 layout(constant_id = 1) const uint tokenMajor = 0u;        // 1: token-major I / O (see the header)
+layout(constant_id = 2) const uint rotHalf = 0u;           // partial RoPE: rotated pairs; 0 = Dh / 2
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -73,14 +79,27 @@ void main()
     uint halfDh = Dh / 2;
     if (d >= halfDh || tq >= Tq || h >= H) return;
 
-    uint in1 = (h * Tq + tq) * Dh + d, out1 = in1;
+    uint inRow = (h * Tq + tq) * Dh, outRow = inRow;   // the head's dim 0
     if (tokenMajor != 0u)
     {
         uint b = h / seqHeads, hh = h % seqHeads;
-        in1 = (b * Tq + tq) * iStride + hh * Dh + d;
-        out1 = ((b * Tq + tq) * seqHeads + hh) * Dh + d;
+        inRow = (b * Tq + tq) * iStride + hh * Dh;
+        outRow = ((b * Tq + tq) * seqHeads + hh) * Dh;
     }
-    vec2 y = ropeTurn(vec2(readI(in1), readI(in1 + halfDh)), tq, d, halfDh, gridW);
-    writeO(out1, y.x);
-    writeO(out1 + halfDh, y.y);
+
+    uint rh = (rotHalf != 0u) ? rotHalf : halfDh;
+    if (d < rh)
+    {
+        vec2 y = ropeTurn(vec2(readI(inRow + d), readI(inRow + d + rh)), tq, d, rh, gridW);
+        writeO(outRow + d, y.x);
+        writeO(outRow + d + rh, y.y);
+    }
+    else
+    {
+        // Pass-through dims [2 rh, Dh): this thread copies one from each half of them.
+        uint pass = halfDh - rh;
+        uint e = 2u * rh + (d - rh);
+        writeO(outRow + e, readI(inRow + e));
+        writeO(outRow + e + pass, readI(inRow + e + pass));
+    }
 }

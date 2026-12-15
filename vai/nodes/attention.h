@@ -985,6 +985,8 @@ inline Attention::Attention(Config config)
     {
         addSlot("freqs", NodeSlot::Persistent);
         addSlot("turnedQ", NodeSlot::Temporary);   // the naive and Xe3 paths: Q turned by rope
+        VAI_ASSERT((config_.ropeCfg->rotaryDim == 0 || config_.ropeCfg->rotaryDim == config_.headDim) &&
+                   "partial RoPE (rotaryDim) runs in the Rope node, not fused");
         (*this)["freqs"] =
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }

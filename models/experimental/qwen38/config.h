@@ -108,6 +108,7 @@ private:
                     .posType = vai::RopePosType::MRoPE,
                     .base = 10000000.0f,
                     .mropeSection = { 11, 11, 10 },
+                    .rotaryDim = 64,
                 },
         };
     }
