@@ -27,3 +27,8 @@ add_executable(test-tokenizer-qwen38
 add_executable(test-block-qwen38
     tools/test-block.cpp
 )
+
+# demo-qwen38 — answers one text prompt, greedy (DeltaNet stubbed until groups/gated-deltanet.h lands)
+add_executable(demo-qwen38
+    demo.cpp
+)
