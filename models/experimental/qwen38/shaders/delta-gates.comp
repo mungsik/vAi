@@ -1,0 +1,41 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Shape { uint T; uint K; uint V; uint D; };
+layout(binding = 0) restrict readonly buffer Input { float x[]; };
+layout(binding = 1) restrict readonly buffer A { float a[]; };
+layout(binding = 2) restrict readonly buffer B { float b[]; };
+layout(binding = 3) restrict readonly buffer LogA { float aLog[]; };
+layout(binding = 4) restrict readonly buffer Bias { float bias[]; };
+layout(binding = 5) restrict writeonly buffer Beta { float beta[]; };
+layout(binding = 6) restrict writeonly buffer Gate { float g[]; };
+layout(binding = 7) restrict writeonly buffer Scales { vec2 scales[]; };
+
+float softplus(float v)
+{
+    // Avoid overflow for large positive v and cancellation in the negative tail.
+    if (v < -9.0) {
+        float e = exp(v);
+        return e * (1.0 - 0.5 * e);
+    }
+    return max(v, 0.0) + log(1.0 + exp(-abs(v)));
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= T * V) return;
+    uint h = i % V;
+    beta[i] = 1.0 / (1.0 + exp(-b[i]));
+    g[i] = -exp(aLog[h]) * softplus(a[i] + bias[h]);
+
+    // Q and K share each head's scales across its group of value heads.
+    if (i >= T * K) return;
+    uint base = ((i / K) * (2u * K + V) + i % K) * D;
+    vec2 sums = vec2(0.0);
+    for (uint d = 0u; d < D; ++d) {
+        vec2 qk = vec2(x[base + d], x[base + K * D + d]);
+        sums += qk * qk;
+    }
+    scales[i] = inversesqrt(sums + 1e-6);
+}

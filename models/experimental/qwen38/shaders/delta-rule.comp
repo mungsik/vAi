@@ -1,0 +1,55 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint D = 128u;
+layout(push_constant) uniform Shape { uint T; uint K; uint V; uint snapshot; };
+layout(binding = 0) restrict readonly buffer Input { float x[]; };
+layout(binding = 1) restrict readonly buffer Beta { float beta[]; };
+layout(binding = 2) restrict readonly buffer Gate { float g[]; };
+layout(binding = 3) restrict readonly buffer Scales { vec2 scales[]; };
+layout(binding = 4) restrict buffer History { float state[]; };
+layout(binding = 5) restrict writeonly buffer Output { float y[]; };
+layout(binding = 6) restrict writeonly buffer Snapshot { float finalState[]; };
+layout(binding = 7) uniform Position { uint processed; };
+
+void main()
+{
+    // A lane owns one full column S[h,:,j] for all T steps. No other lane
+    // reads or writes this column, including across workgroup boundaries.
+    uint j = gl_GlobalInvocationID.x;
+    if (j >= D) return;
+    uint h = gl_WorkGroupID.y;
+    uint kh = h / (V / K);  // repeat_interleave, not h % K
+    uint first = h * D * D + j;
+    float column[D];
+    for (uint d = 0u; d < D; ++d)
+        column[d] = processed == 0u ? 0.0 : state[first + d * D];
+
+    for (uint t = 0u; t < T; ++t) {
+        uint gate = t * V + h;
+        uint base = t * (2u * K + V) * D;
+        uint q = base + kh * D;
+        uint k = q + K * D;
+        float v = x[base + (2u * K + h) * D + j];
+        vec2 scale = scales[t * K + kh];
+        float decay = exp(g[gate]);
+        float predicted = 0.0;
+        for (uint d = 0u; d < D; ++d) {
+            column[d] *= decay;
+            predicted += column[d] * (x[k + d] * scale.y);
+        }
+        float delta = (v - predicted) * beta[gate];
+        float value = 0.0;
+        for (uint d = 0u; d < D; ++d) {
+            column[d] += (x[k + d] * scale.y) * delta;
+            float query = (x[q + d] * scale.x) * inversesqrt(float(D));
+            value += column[d] * query;
+        }
+        y[gate * D + j] = value;
+    }
+
+    for (uint d = 0u; d < D; ++d) {
+        state[first + d * D] = column[d];
+        if (snapshot != 0u) finalState[first + d * D] = column[d];
+    }
+}

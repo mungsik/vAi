@@ -1,0 +1,46 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint tile = 16u;
+layout(binding = 0) restrict writeonly buffer Output { float y[]; };
+layout(binding = 1) restrict readonly buffer Input { float x[]; };
+layout(binding = 2) restrict buffer History { float history[]; };
+layout(binding = 3) restrict readonly buffer Weight { vec4 taps[]; };
+layout(binding = 4) uniform Position { uint processed; };
+layout(push_constant) uniform Shape { uint T; uint C; };
+
+void main()
+{
+    uint c = gl_GlobalInvocationID.x;
+    if (c >= C) return;
+
+    // Only tile zero touches persistent history. Every other tile can read
+    // its three predecessors directly from the immutable current input.
+    uint start = gl_WorkGroupID.y * tile;
+    vec3 window = vec3(0.0);
+    if (start != 0u) {
+        uint i = start * C + c;
+        window = vec3(x[i - 3u*C], x[i - 2u*C], x[i - C]);
+    } else if (processed != 0u) {
+        window = vec3(history[c], history[C + c], history[2u*C + c]);
+    }
+
+    vec4 w = taps[c];
+    for (uint t = start; t < min(T, start + tile); ++t) {
+        uint i = t * C + c;
+        vec4 samples = vec4(window, x[i]);
+        float v = dot(samples, w);
+        y[i] = v / (1.0 + exp(-v));
+        window = samples.yzw;
+    }
+
+    if (start == 0u) {
+        if (T > tile) {
+            uint end = T * C + c;
+            window = vec3(x[end - 3u*C], x[end - 2u*C], x[end - C]);
+        }
+        history[c] = window.x;
+        history[C + c] = window.y;
+        history[2u*C + c] = window.z;
+    }
+}

@@ -322,6 +322,9 @@ public:
         // (up + b_up). The kernel's store computes it with one split, else the
         // reduce pass does. Takes no residual or scalarScale.
         bool glu = false;
+
+        // Keep FP32 operands in FP32 on devices whose matrix units narrow them.
+        bool preserveFp32 = false;
     } config_;
 
     Linear(Config config);
@@ -2882,6 +2885,7 @@ inline void Linear::prepare()
     const auto& inShape = inTen.shape();
     uint32_t M = outerSize(inShape);
     xe3_ = useXe3Cm(device(), iDtype, wDtype, K);
+    const bool preserveFp32 = config_.preserveFp32 && iDtype == Dtype::Fp32 && wDtype == Dtype::Fp32;
     intel_ = !xe3_ && useIntelTile(device());
     if (config_.glu && (amd || gluBlock_ == 0u))
     {
@@ -3092,7 +3096,15 @@ inline void Linear::prepare()
             uint32_t pickedSplits = 1;
             const Dtype cmAccDtype =
                 accDtype == Dtype::Fp16 && !ggmlCoopmatShape(device()).accF16 ? Dtype::Fp32 : accDtype;
-            PipeParamsTile t = selectLinearTile(M, N, K, iDtype, wDtype, oDtype, cmAccDtype, device(), pickedSplits);
+            PipeParamsTile t;
+            if (preserveFp32)
+            {
+                t = ggmlScalarWarptile(ggmlGuessTier(M, N, device(), false, true), device());
+                t.iDtype = iDtype;
+                pickedSplits = ggmlGuessSplitCount(M, N, K, t, device());
+            }
+            else
+                t = selectLinearTile(M, N, K, iDtype, wDtype, oDtype, cmAccDtype, device(), pickedSplits);
             // With Rows, linear-cm-amd also allocates one uvec4 in inputLds4 and one f16vec4 in laneInput.
             constexpr uint32_t amdRowsExtraBytes = 16u + 8u;
             if (chip == AmdLinearDevice::StrixPoint && t.strix &&
